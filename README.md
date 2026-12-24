@@ -154,8 +154,11 @@ $cache = new Cache(new RedisStorage($redis));
 
 A driver reports a failed write, removal or flush by throwing any exception: `Cache` turns it into the `false` result required by PSR-16 (`set()`, `delete()`, `clear()`, `setMultiple()`, `deleteMultiple()`). Removing a missing entry is not a failure.
 
-`FileStorage` writes each entry to a temporary file and renames it, so a concurrent reader never sees a partial file; an unreadable or corrupted file is a cache miss.
+`FileStorage` writes each entry to a temporary file and renames it, so a concurrent reader never sees a partial file. An unreadable or corrupted file is a cache miss, and so is an object whose class was removed or changed since. The directory (`0700`) and the files (`0600`) belong to the user running PHP: keep the directory private, its content is unserialized. A directory created by an earlier version keeps its rights: empty it and run `chmod 700` on it.
 
+`ArrayStorage` serializes the arrays and objects: changing an object afterwards does not change the cache. With both drivers, a value that cannot be serialized (a closure, a resource) makes `set()` return `false`.
+
+Expired entries that nobody reads again are removed from time to time by `write()`. Call `prune()` on the storage to do it at a chosen time (cron).
 The interface contract:
 
 ```php

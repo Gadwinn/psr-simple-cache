@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace G\SimpleCache\Tests\Storage;
 
 use G\SimpleCache\Storage\FileStorage;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresOperatingSystemFamily;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -24,17 +26,90 @@ class FileStorageTest extends TestCase
     {
         parent::tearDown();
 
-        $files = glob($this->dir . DIRECTORY_SEPARATOR . '*.cache');
+        $this->removeDirectory($this->dir);
+    }
 
-        if ($files !== false) {
-            foreach ($files as $file) {
-                @unlink($file);
-            }
+    private function removeDirectory(string $directory): void
+    {
+        foreach (array_diff((array) @scandir($directory), ['.', '..', false]) as $file) {
+            unlink($directory . DIRECTORY_SEPARATOR . $file);
         }
 
-        if (is_dir($this->dir)) {
-            rmdir($this->dir);
+        if (is_dir($directory)) {
+            rmdir($directory);
         }
+    }
+
+    private function entryPath(string $key): string
+    {
+        return $this->dir . DIRECTORY_SEPARATOR . sha1($key) . '.cache';
+    }
+
+    #[RequiresOperatingSystemFamily('Linux')]
+    public function testEntriesAreReadableByTheirOwnerOnly(): void
+    {
+        $this->storage->write('token', 'secret', null);
+
+        $this->assertSame(0o700, fileperms($this->dir) & 0o777);
+        $this->assertSame(0o600, fileperms($this->entryPath('token')) & 0o777);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function staleObjectProvider(): iterable
+    {
+        yield 'type of a property changed' => [
+            sprintf('O:%d:"%s":1:{s:2:"id";s:1:"a";}', strlen(StaleObject::class), StaleObject::class),
+        ];
+        yield 'removed class' => ['O:12:"RemovedClass":0:{}'];
+        yield 'nested removed class' => ['a:1:{i:0;O:12:"RemovedClass":0:{}}'];
+    }
+
+    #[DataProvider('staleObjectProvider')]
+    public function testStaleObjectIsAMiss(string $value): void
+    {
+        file_put_contents($this->entryPath('key'), 'a:2:{s:5:"value";' . $value . 's:9:"expiresAt";N;}');
+        $callback = ini_get('unserialize_callback_func');
+
+        $this->assertNull($this->storage->read('key'));
+        $this->assertSame($callback, ini_get('unserialize_callback_func'));
+    }
+
+    public function testDirectoryNameIsNotAPattern(): void
+    {
+        $directory = $this->dir . '[prod]';
+        $storage = new FileStorage($directory);
+
+        try {
+            $storage->write('key', 'value', null);
+            $storage->flush();
+
+            $this->assertNull($storage->read('key'));
+        } finally {
+            $this->removeDirectory($directory);
+        }
+    }
+
+    public function testPruneRemovesWhatNobodyWillReadAgain(): void
+    {
+        $this->storage->write('expired', 's:9:"expiresAt";N;}', time() - 1);
+        $this->storage->write('fresh', 's:9:"expiresAt";i:1;}', time() + 60);
+        $this->storage->write('forever', 's:9:"expiresAt";i:1;}', null);
+        $temporary = sha1('key') . '.cache.';
+        touch($this->dir . "/{$temporary}dead.tmp", time() - 7200);
+        touch($this->dir . "/{$temporary}being-written.tmp");
+        touch($this->dir . '/of-someone-else.tmp', time() - 7200);
+        $this->storage->prune();
+
+        $files = array_values(array_diff((array) scandir($this->dir), ['.', '..']));
+        $expected = [
+            sha1('fresh') . '.cache',
+            sha1('forever') . '.cache',
+            $temporary . 'being-written.tmp',
+            'of-someone-else.tmp',
+        ];
+        $this->assertEqualsCanonicalizing($expected, $files);
     }
 
     public function testCreatesDirectoryOnInstantiation(): void
@@ -221,5 +296,41 @@ class FileStorageTest extends TestCase
 
         $this->assertFalse($cache->set('key', static fn (): int => 1));
         $this->assertFalse($cache->has('key'));
+    }
+
+    #[RequiresOperatingSystemFamily('Linux')]
+    public function testOnlyTheLastLevelIsPrivate(): void
+    {
+        $directory = $this->dir . '/var/cache';
+        new FileStorage($directory);
+
+        $this->assertSame(0o777 & ~umask(), fileperms($this->dir . '/var') & 0o777);
+        $this->assertSame(0o700, fileperms($directory) & 0o777);
+        rmdir($directory);
+        rmdir($this->dir . '/var');
+    }
+
+    public function testMissingDirectoryIsEmpty(): void
+    {
+        rmdir($this->dir);
+
+        $this->assertTrue((new \G\SimpleCache\Cache($this->storage))->clear());
+    }
+
+    public function testExpiredEntriesArePrunedWhileWriting(): void
+    {
+        $this->storage->write('expired', 'value', time() - 1);
+        for ($seed = 0, $frequency = 1000; true; $seed++) {
+            mt_srand($seed);
+            if (mt_rand(1, $frequency) === 1) {
+                break;
+            }
+        }
+        mt_srand($seed);
+        $this->storage->write('other', 'value', null);
+        mt_srand();
+
+        $this->assertFileDoesNotExist($this->entryPath('expired'));
+        $this->assertFileExists($this->entryPath('other'));
     }
 }
