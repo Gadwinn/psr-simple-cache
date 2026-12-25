@@ -88,4 +88,31 @@ class ArrayStorageTest extends TestCase
         $this->assertNull($this->storage->read('null')['value']);
         $this->assertSame(['a' => 1], $this->storage->read('array')['value']);
     }
+
+    public function testObjectsAreNotShared(): void
+    {
+        $object = (object) ['count' => 1];
+        $this->storage->write('key', ['object' => $object], null);
+        $object->count = 2;
+
+        $read = $this->storage->read('key')['value']['object'];
+        $this->assertSame(1, $read->count);
+
+        $read->count = 3;
+        $this->assertSame(1, $this->storage->read('key')['value']['object']->count);
+    }
+
+    public function testExpiredEntriesDoNotAccumulate(): void
+    {
+        $past = time() - 1;
+        $this->storage->write('kept', 'value', null);
+
+        for ($i = 0; $i < 5000; $i++) {
+            $this->storage->write('ip.' . $i, 1, $past);
+        }
+
+        $data = (new \ReflectionProperty($this->storage, 'data'))->getValue($this->storage);
+        $this->assertLessThan(1000, count($data));
+        $this->assertSame('value', $this->storage->read('kept')['value']);
+    }
 }

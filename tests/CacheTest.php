@@ -195,6 +195,14 @@ final class CacheTest extends TestCase
         $this->assertLessThanOrEqual($after + 3600, $expiresAt);
     }
 
+    public function testHugeTtlDoesNotOverflow(): void
+    {
+        $cache = new Cache();
+
+        $this->assertTrue($cache->set('key', 'value', PHP_INT_MAX));
+        $this->assertSame('value', $cache->get('key'));
+    }
+
     public function testDefaultTtlAppliesWhenNoneIsGiven(): void
     {
         $cache = new Cache($this->storage, defaultTtl: 60);
@@ -443,5 +451,39 @@ final class CacheTest extends TestCase
         $this->assertFalse($cache->clear());
         $this->assertFalse($cache->setMultiple(['key' => 'value']));
         $this->assertFalse($cache->deleteMultiple(['key']));
+    }
+
+    public function testAResourceIsRefused(): void
+    {
+        $cache = new Cache();
+        $file = fopen('php://memory', 'r');
+        $this->assertIsResource($file);
+
+        $this->assertFalse($cache->set('key', $file));
+        $this->assertFalse($cache->set('key', ['a' => ['b' => $file]]));
+        fclose($file);
+        $this->assertFalse($cache->set('key', [$file]));
+        $this->assertFalse($cache->has('key'));
+    }
+
+    public function testAnObjectThatCannotBeRestoredIsAMiss(): void
+    {
+        $object = new class {
+            public function __serialize(): array
+            {
+                return [];
+            }
+
+            /** @param array<mixed> $data */
+            public function __unserialize(array $data): void
+            {
+                throw new \RuntimeException('no');
+            }
+        };
+        class_alias($object::class, 'G\SimpleCache\Tests\Unrestorable');
+        $cache = new Cache();
+        $cache->set('key', new Unrestorable());
+
+        $this->assertSame('default', $cache->get('key', 'default'));
     }
 }
