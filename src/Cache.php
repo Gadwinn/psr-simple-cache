@@ -61,6 +61,7 @@ class Cache implements CacheInterface
         }
 
         try {
+            $this->refuseResources($value);
             $this->storage->write($key, $value, $expiresAt);
         } catch (Throwable) {
             return false;
@@ -160,6 +161,22 @@ class Cache implements CacheInterface
     }
 
     /**
+     * serialize() silently turns a resource into 0.
+     *
+     * @throws CacheException
+     */
+    private function refuseResources(mixed $value): void
+    {
+        $values = is_array($value) ? $value : [$value];
+
+        array_walk_recursive($values, static function (mixed $item): void {
+            if (str_starts_with(gettype($item), 'resource')) {
+                throw new CacheException('A resource cannot be stored.');
+            }
+        });
+    }
+
+    /**
      * Removes an entry, turning any storage failure into a false result.
      */
     private function remove(string $key): bool
@@ -186,7 +203,9 @@ class Cache implements CacheInterface
             return (new DateTimeImmutable())->add($ttl)->getTimestamp();
         }
 
-        return time() + $ttl;
+        $now = time();
+
+        return $ttl > PHP_INT_MAX - $now ? PHP_INT_MAX : $now + $ttl;
     }
 
     /**
